@@ -8,6 +8,7 @@ import { useStore } from '../store';
 import { C } from '../theme';
 import type { Account } from '../types';
 import { BackupSheet } from '../backup';
+import { ReconcileSheet } from '../reconcile';
 import { CloudCard } from '../cloud/CloudUI';
 import { Button, Card, Row, SectionTitle } from '../ui';
 
@@ -16,6 +17,7 @@ export function Cuentas() {
   const [editing, setEditing] = useState<Account | undefined>();
   const [open, setOpen] = useState(false);
   const [backup, setBackup] = useState(false);
+  const [reconcile, setReconcile] = useState(false);
   const today = todayStr();
 
   const show = (a?: Account) => {
@@ -37,7 +39,10 @@ export function Cuentas() {
           {cards.length > 0 ? <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, marginTop: 4 }}>Deuda en tarjetas: {money(debt)}</Text> : null}
         </Card>
 
-        <Button label="+ Nueva cuenta o tarjeta" onPress={() => show()} style={{ marginBottom: 12 }} />
+        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+          <Button label="Ajustar saldo" kind="ghost" onPress={() => setReconcile(true)} style={{ flex: 1 }} />
+          <Button label="+ Cuenta o tarjeta" onPress={() => show()} style={{ flex: 1 }} />
+        </View>
 
         <SectionTitle>Débito y efectivo</SectionTitle>
         <Card style={{ paddingVertical: 4 }}>
@@ -101,6 +106,7 @@ export function Cuentas() {
         <Button kind="ghost" label="Respaldo: guardar o restaurar datos" onPress={() => setBackup(true)} />
       </ScrollView>
       <BackupSheet visible={backup} onClose={() => setBackup(false)} />
+      <ReconcileSheet visible={reconcile} onClose={() => setReconcile(false)} />
       <AccountForm visible={open} initial={editing} onClose={() => setOpen(false)} />
     </>
   );
