@@ -325,6 +325,17 @@ export function accountBalance(db: DB, a: Account, today: string) {
 /* Vista "con lo que tengo hoy"                                        */
 /* ------------------------------------------------------------------ */
 
+/** Cuántos días antes del periodo actual se buscan pagos o ingresos fijos que se quedaron sin marcar. */
+export const OVERDUE_DAYS = 30;
+
+export interface TodayOptions {
+  /**
+   * Incluye lo que quedó sin marcar en los N días anteriores al inicio del periodo (solo si hoy cae dentro
+   * del periodo). Así un ingreso que llega tarde, o un pago que se pasó de quincena, no desaparece de la vista.
+   */
+  overdueDays?: number;
+}
+
 export interface TodayView {
   /** Dinero real en cuentas de débito/efectivo hoy */
   cash: number;
@@ -343,6 +354,8 @@ export interface TodayView {
   withIncome: number;
   /** True si los pagos de tarjeta se cuentan hasta fin de mes (quincenas de calendario) */
   throughMonth: boolean;
+  /** Pagos e ingresos fijos de antes del periodo que siguen sin marcar (ya están sumados en `fijos` / `porRecibir`) */
+  atrasados: FixedOcc[];
 }
 
 /**
@@ -350,21 +363,28 @@ export interface TodayView {
  * se reserva para las tarjetas (que vencen el 16/17), los pagos de tarjeta cuentan hasta el fin del mes
  * aunque caigan en la quincena siguiente.
  */
-export function todayView(db: DB, p: Period, today: string): TodayView {
+export function todayView(db: DB, p: Period, today: string, opts: TodayOptions = {}): TodayView {
   const cash = cashNow(db, today);
   const monthEnd = periodFor('mes', p.end).end;
   // Con quincena de paga a paga, el pago de tarjeta del 16/17 ya cae en la quincena que empieza el 13.
   // Con quincenas de calendario se aparta hasta fin de mes para no perder los pagos del 16/17.
   const throughMonth = !(p.mode === 'quincena' && cycleOf(db)) && p.mode !== 'mes';
-  const occs = fixedOccs(db, p.start, p.end).filter((o) => !o.paid);
+  // Lo que se quedó sin marcar antes de este periodo sigue siendo dinero que falta por salir o por entrar.
+  const back = opts.overdueDays && inRange(today, p.start, p.end) ? opts.overdueDays : 0;
+  const lateFrom = addDays(p.start, -back);
+  const lateTo = addDays(p.start, -1);
+  const late = back ? fixedOccs(db, lateFrom, lateTo).filter((o) => !o.paid) : [];
+  const occs = [...late, ...fixedOccs(db, p.start, p.end).filter((o) => !o.paid)];
   const fijos = occs.filter((o) => o.fixed.kind === 'gasto' && !o.onCard);
   const porRecibir = occs.filter((o) => o.fixed.kind === 'ingreso');
-  const tarjetas = cardPayments(db, p.start, throughMonth ? monthEnd : p.end).filter((c) => !c.paid);
+  const lateCards = back ? cardPayments(db, lateFrom, lateTo).filter((c) => !c.paid) : [];
+  const tarjetas = [...lateCards, ...cardPayments(db, p.start, throughMonth ? monthEnd : p.end).filter((c) => !c.paid)];
   const fijosTotal = round2(fijos.reduce((s, o) => s + o.amount, 0));
   const tarjetasTotal = round2(tarjetas.reduce((s, c) => s + c.amount, 0));
   const porRecibirTotal = round2(porRecibir.reduce((s, o) => s + o.amount, 0));
   const available = round2(cash - fijosTotal - tarjetasTotal);
-  return { cash, fijos, fijosTotal, tarjetas, tarjetasTotal, available, porRecibir, porRecibirTotal, withIncome: round2(available + porRecibirTotal), throughMonth };
+  const atrasados = late.filter((o) => o.fixed.kind === 'ingreso' || !o.onCard);
+  return { cash, fijos, fijosTotal, tarjetas, tarjetasTotal, available, porRecibir, porRecibirTotal, withIncome: round2(available + porRecibirTotal), throughMonth, atrasados };
 }
 
 /** Dinero que realmente hay hoy en cuentas de débito y efectivo. */

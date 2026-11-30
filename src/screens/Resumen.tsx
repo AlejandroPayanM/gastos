@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { AdjustSheet, type AdjustTarget } from '../adjust';
-import { formatDay, todayStr } from '../dates';
-import { summarize, todayView } from '../finance';
+import { addDays, daysBetween, formatDay, todayStr } from '../dates';
+import { confirm } from '../forms';
+import { OVERDUE_DAYS, summarize, todayView, type CardPayment, type FixedOcc } from '../finance';
 import { money } from '../money';
+import { ReconcileSheet } from '../reconcile';
 import { useStore } from '../store';
 import { C } from '../theme';
 import type { Period } from '../types';
@@ -29,20 +31,68 @@ function PayButton({ paid, onPress, doneLabel, label }: { paid: boolean; onPress
   );
 }
 
+/** Días de adelanto con los que se puede marcar algo sin preguntar (pagar un día antes es normal). */
+const EARLY_OK = 3;
+
 export function Resumen({ period }: { period: Period }) {
   const { db, togglePaid, setOverride } = useStore();
   const [adjust, setAdjust] = useState<AdjustTarget | undefined>();
+  const [reconcile, setReconcile] = useState(false);
   const s = summarize(db, period);
   const today = todayStr();
   const neg = s.disponible < 0;
 
   // "Hoy": lo que realmente hay en cuentas menos lo que falta por pagar (fijos del periodo y tarjetas
-  // que vencen este mes), sin contar ingresos que todavía no marcas como recibidos.
+  // que vencen este mes), sin contar ingresos que todavía no marcas como recibidos. Lo que quedó sin
+  // marcar en la quincena anterior (un ingreso tardío, un pago vencido) también cuenta.
   const isCurrent = today >= period.start && today <= period.end;
-  const tv = todayView(db, period, today);
+  const tv = todayView(db, period, today, { overdueDays: OVERDUE_DAYS });
   const [view, setView] = useState<'hoy' | 'proyectado'>('hoy');
   const showToday = isCurrent && view === 'hoy';
   const cardList = showToday ? tv.tarjetas : s.pagos;
+
+  // Ritmo: cuánto se puede gastar al día hasta que termine el periodo (la próxima paga en quincena).
+  const daysLeft = Math.max(1, daysBetween(today, period.end) + 1);
+  const perDay = tv.available > 0 ? tv.available / daysLeft : 0;
+  const perDayIncome = tv.withIncome > 0 ? tv.withIncome / daysLeft : 0;
+  const estimate = db.settings?.variableEstimate;
+  const target = estimate !== undefined && estimate > 0 ? estimate / 15 : undefined; // el estimado es por quincena
+  const paceBase = tv.porRecibirTotal > 0 ? perDayIncome : perDay;
+  const behind = target !== undefined && paceBase < target;
+  const until = period.mode === 'quincena' ? 'la próxima paga' : 'el fin del periodo';
+
+  // Aviso suave: cuadrar el saldo con el banco al menos una vez por semana.
+  const lastReconcile = db.settings?.lastReconcile;
+  const sinceReconcile = lastReconcile ? daysBetween(lastReconcile, today) : undefined;
+  const hasData = db.txs.length > 0 || db.fixed.length > 0 || db.plans.length > 0;
+  const showReconcile = isCurrent && hasData && (sinceReconcile === undefined || sinceReconcile >= 7);
+
+  // Marcar algo cuya fecha está lejos mueve dinero hoy: se pide confirmar (evita tocar "recibido" de la quincena que sigue).
+  const markFixed = (o: FixedOcc) => {
+    const inc = o.fixed.kind === 'ingreso';
+    if (!o.paid && o.date > addDays(today, EARLY_OK)) {
+      confirm(
+        'Esta fecha aún no llega',
+        `${o.fixed.name} es del ${formatDay(o.date)}. Si lo marcas ahora, ${money(o.amount)} se ${inc ? 'suma a' : 'resta de'} tu saldo de hoy aunque el dinero todavía no ${inc ? 'haya llegado' : 'haya salido'}.`,
+        () => togglePaid(o.key, o.amount),
+        inc ? 'Marcar recibido' : 'Marcar pagado',
+      );
+      return;
+    }
+    togglePaid(o.key, o.amount);
+  };
+  const markCard = (p: CardPayment) => {
+    if (!p.paid && p.due > addDays(today, EARLY_OK)) {
+      confirm(
+        'Esta fecha aún no llega',
+        `${p.account.name} vence el ${formatDay(p.due)}. Si lo marcas como pagado ahora, ${money(p.amount)} se resta de tu saldo de hoy.`,
+        () => togglePaid(p.key, p.amount),
+        'Marcar pagado',
+      );
+      return;
+    }
+    togglePaid(p.key, p.amount);
+  };
 
   const fixedList = s.occs.filter((o) => !o.onCard);
   const maxCat = Math.max(1, ...s.byCategory.map((c) => c.total));
@@ -57,6 +107,11 @@ export function Resumen({ period }: { period: Period }) {
             <Text style={{ color: 'rgba(255,255,255,0.9)', fontSize: 13 }}>
               En cuentas {money(tv.cash)} − por pagar {money(tv.fijosTotal + tv.tarjetasTotal)}
             </Text>
+            {tv.available > 0 ? (
+              <Text style={{ color: '#fff', fontSize: 14, fontWeight: '800', marginTop: 6 }}>
+                ≈ {money(perDay)} al día · {daysLeft} {daysLeft === 1 ? 'día' : 'días'} hasta {until}
+              </Text>
+            ) : null}
             {tv.available < 0 && tv.porRecibirTotal > 0 ? (
               <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700', marginTop: 6 }}>
                 Con tus ingresos por recibir ({money(tv.porRecibirTotal)}) quedarían {money(tv.withIncome)}.
@@ -80,6 +135,17 @@ export function Resumen({ period }: { period: Period }) {
               ]}
             />
           </View>
+          {showReconcile ? (
+            <Pressable
+              onPress={() => setReconcile(true)}
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, backgroundColor: '#FEF3C7', borderRadius: 12, padding: 12, marginBottom: 12 }}
+            >
+              <Text style={{ flex: 1, color: '#78350F', fontSize: 13 }}>
+                {sinceReconcile === undefined ? 'Aún no cuadras tu saldo con el banco.' : `Hace ${sinceReconcile} días que no cuadras tu saldo con el banco.`}
+              </Text>
+              <Text style={{ color: '#78350F', fontWeight: '800', fontSize: 13 }}>Ajustar saldo ›</Text>
+            </Pressable>
+          ) : null}
         </>
       ) : (
         <Card style={{ backgroundColor: neg ? '#7F1D1D' : C.primary, borderColor: 'transparent' }}>
@@ -93,6 +159,44 @@ export function Resumen({ period }: { period: Period }) {
           ) : null}
         </Card>
       )}
+
+      {isCurrent && tv.atrasados.length > 0 ? (
+        <>
+          <SectionTitle>Pendientes de antes</SectionTitle>
+          <Card>
+            <Text style={{ color: C.muted, fontSize: 12, marginBottom: 4 }}>
+              Se quedaron sin marcar y ya cuentan en los números de arriba. Márcalos cuando pasen o descártalos si no aplican.
+            </Text>
+            {tv.atrasados.map((o) => {
+              const inc = o.fixed.kind === 'ingreso';
+              return (
+                <Row
+                  key={o.key}
+                  left={
+                    <>
+                      <Text style={{ fontWeight: '600', color: C.text }}>{o.fixed.name}</Text>
+                      <Text style={{ fontSize: 12, color: C.muted }}>
+                        {formatDay(o.date)} · {inc ? 'sin confirmar' : 'vencido'}
+                      </Text>
+                    </>
+                  }
+                  right={
+                    <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                      <Text style={{ fontWeight: '800', color: inc ? C.ingreso : C.gasto }}>{money(inc ? o.amount : -o.amount)}</Text>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        <PayButton paid={false} onPress={() => togglePaid(o.key, o.amount)} label={inc ? 'Marcar recibido' : 'Marcar pagado'} doneLabel="" />
+                        <Pressable onPress={() => togglePaid(o.key, 0)} style={{ paddingVertical: 7, paddingHorizontal: 12, borderRadius: 10, backgroundColor: C.line }}>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: C.muted }}>Descartar</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  }
+                />
+              );
+            })}
+          </Card>
+        </>
+      ) : null}
 
       <SectionTitle>{showToday ? 'Con lo que tengo hoy' : 'Desglose'}</SectionTitle>
       {showToday ? (
@@ -115,6 +219,19 @@ export function Resumen({ period }: { period: Period }) {
           <View style={{ height: 1, backgroundColor: C.line, marginVertical: 6 }} />
           <Line label="Ingresos por recibir" value={money(tv.porRecibirTotal, { sign: true })} color={C.ingreso} note="no cuentan hasta que los marques como recibidos" />
           <Line label="Si llegan todos" value={money(tv.withIncome)} bold color={tv.withIncome < 0 ? C.danger : C.text} />
+          <View style={{ height: 1, backgroundColor: C.line, marginVertical: 6 }} />
+          <Line
+            label="Para gastar por día"
+            value={`≈ ${money(perDay)}`}
+            color={behind ? C.danger : C.text}
+            note={[
+              `${daysLeft} ${daysLeft === 1 ? 'día' : 'días'} hasta ${until}`,
+              tv.porRecibirTotal > 0 ? `con tus ingresos por recibir ≈ ${money(perDayIncome)}` : '',
+              target !== undefined ? `tu estimado ≈ ${money(target)}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          />
         </Card>
       ) : (
       <Card>
@@ -174,7 +291,7 @@ export function Resumen({ period }: { period: Period }) {
               right={
                 <View style={{ alignItems: 'flex-end', gap: 6 }}>
                   <Text style={{ fontWeight: '800', color: C.tarjeta }}>{money(p.amount)}</Text>
-                  <PayButton paid={p.paid} onPress={() => togglePaid(p.key, p.amount)} label="Marcar pagado" doneLabel="Pagado" />
+                  <PayButton paid={p.paid} onPress={() => markCard(p)} label="Marcar pagado" doneLabel="Pagado" />
                 </View>
               }
             />
@@ -216,7 +333,7 @@ export function Resumen({ period }: { period: Period }) {
                 right={
                   <View style={{ alignItems: 'flex-end', gap: 6 }}>
                     <Text style={{ fontWeight: '800', color: inc ? C.ingreso : C.gasto }}>{money(inc ? (o.paid ? db.paid[o.key] : o.amount) : -(o.paid ? db.paid[o.key] : o.amount))}</Text>
-                    <PayButton paid={o.paid} onPress={() => togglePaid(o.key, o.amount)} label={inc ? 'Marcar recibido' : 'Marcar pagado'} doneLabel={inc ? 'Recibido' : 'Pagado'} />
+                    <PayButton paid={o.paid} onPress={() => markFixed(o)} label={inc ? 'Marcar recibido' : 'Marcar pagado'} doneLabel={inc ? 'Recibido' : 'Pagado'} />
                   </View>
                 }
               />
@@ -245,6 +362,7 @@ export function Resumen({ period }: { period: Period }) {
       ) : null}
       <Text style={{ color: C.muted, fontSize: 12 }}>Toca un pago para ajustar su monto solo en ese periodo.</Text>
       <AdjustSheet target={adjust} onClose={() => setAdjust(undefined)} onSave={setOverride} />
+      <ReconcileSheet visible={reconcile} onClose={() => setReconcile(false)} />
     </ScrollView>
   );
 }

@@ -14,7 +14,7 @@ import { Button, Field, Sheet } from './ui';
  * quedan reflejados y también alimentan el promedio de gasto del día a día.
  */
 export function ReconcileSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
-  const { db, saveTx } = useStore();
+  const { db, saveTx, updateSettings } = useStore();
   const today = todayStr();
   const accounts = db.accounts.filter((a) => a.kind !== 'credito');
   const [real, setReal] = useState<Record<string, string>>({});
@@ -31,9 +31,12 @@ export function ReconcileSheet({ visible, onClose }: { visible: boolean; onClose
     return { a, app, txt, diff };
   });
   const changes = rows.filter((r) => r.diff !== 0);
+  // Si escribiste al menos un saldo real cuenta como "cuadrado hoy", aunque no haya diferencia.
+  const typed = rows.some((r) => r.txt !== undefined && r.txt.trim() !== '' && Number.isFinite(parseAmount(r.txt)));
   const hasEfectivo = accounts.some((a) => a.kind === 'efectivo');
 
   const save = () => {
+    if (typed) updateSettings({ lastReconcile: today });
     for (const r of changes) {
       saveTx({
         id: uid(),
@@ -56,7 +59,11 @@ export function ReconcileSheet({ visible, onClose }: { visible: boolean; onClose
       footer={
         <>
           <Button kind="ghost" label="Cancelar" onPress={onClose} style={{ flex: 1 }} />
-          <Button label={changes.length ? `Guardar ${changes.length === 1 ? 'ajuste' : 'ajustes'}` : 'Sin cambios'} onPress={changes.length ? save : onClose} style={{ flex: 1 }} />
+          <Button
+            label={changes.length ? `Guardar ${changes.length === 1 ? 'ajuste' : 'ajustes'}` : typed ? 'Todo cuadra' : 'Sin cambios'}
+            onPress={changes.length || typed ? save : onClose}
+            style={{ flex: 1 }}
+          />
         </>
       }
     >

@@ -36,14 +36,19 @@ export function BackupSheet({ visible, onClose }: { visible: boolean; onClose: (
 
   const doRestore = () => {
     if (!text.trim()) return setMsg('Pega primero el texto del respaldo.');
-    confirm('Restaurar respaldo', 'Esto reemplaza todos los datos actuales por los del respaldo.', () => {
-      const err = restore(text);
-      if (err) setMsg(err);
-      else {
-        setText('');
-        setMsg('✓ Datos restaurados.');
-      }
-    });
+    confirm(
+      'Restaurar respaldo',
+      'Esto reemplaza todos los datos actuales por los del respaldo.',
+      () => {
+        const err = restore(text);
+        if (err) setMsg(err);
+        else {
+          setText('');
+          setMsg('✓ Datos restaurados.');
+        }
+      },
+      'Restaurar',
+    );
   };
 
   return (

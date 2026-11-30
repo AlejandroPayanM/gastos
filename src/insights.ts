@@ -1,4 +1,4 @@
-import { daysBetween, inRange, periodFor, shiftPeriod } from './dates';
+import { addDays, daysBetween, inRange, periodFor, shiftPeriod } from './dates';
 import { accountBalance, cardPayments, cycleOf, findAccount, fixedOccs, isCard } from './finance';
 import { round2 } from './money';
 import type { DB, Mode, Period, TxType } from './types';
@@ -49,6 +49,7 @@ export function historyRows(db: DB, start: string, end: string): HistRow[] {
   for (const [key, amount] of Object.entries(db.paid)) {
     const [id, date] = key.split('|');
     if (!date || !inRange(date, start, end)) continue;
+    if (amount === 0) continue; // "Descartar" un pendiente lo marca con $0: no mueve dinero, no es historial
     if (id.startsWith('card:')) {
       const card = findAccount(db, id.slice(5));
       if (!card) continue;
@@ -120,11 +121,15 @@ export function toCsv(rows: HistRow[]) {
 /* ------------------------------------------------------------------ */
 
 
-/** Gasto que no es fijo ni de tarjeta (lo que sale de débito/efectivo) entre dos fechas. */
+/**
+ * Gasto del día a día: lo que sale de débito/efectivo y no es fijo, ni de tarjeta, ni un imprevisto.
+ * Los imprevistos (el mecánico, un regalo, el viaje) bajan tu saldo pero no cuentan contra el estimado
+ * del día a día, para no hacer creer que gastaste de más en comida y traslados.
+ */
 function variableSpent(db: DB, from: string, to: string) {
   let t = 0;
   for (const x of db.txs) {
-    if (x.type === 'ingreso' || !inRange(x.date, from, to)) continue;
+    if (x.type === 'ingreso' || x.type === 'imprevisto' || !inRange(x.date, from, to)) continue;
     if (isCard(findAccount(db, x.accountId))) continue;
     t += x.amount;
   }
@@ -197,13 +202,19 @@ interface Flows {
 }
 
 /** Lo que todavía falta por entrar o salir en un periodo (lo ya marcado como pagado/recibido ya está en el saldo). */
-function flowsOf(db: DB, p: Period, today: string): Flows {
+function flowsOf(db: DB, p: Period, today: string, overdueDays = 0): Flows {
   const items: ProjItem[] = [];
   let entradas = 0;
   let fijos = 0;
   let tarjetas = 0;
   let programados = 0;
-  for (const o of fixedOccs(db, p.start, p.end)) {
+  // En el periodo de hoy también cuenta lo que se quedó sin marcar antes (un ingreso tardío, un pago vencido).
+  const current = overdueDays > 0 && inRange(today, p.start, p.end);
+  const lateFrom = addDays(p.start, -overdueDays);
+  const lateTo = addDays(p.start, -1);
+  const occs = current ? [...fixedOccs(db, lateFrom, lateTo), ...fixedOccs(db, p.start, p.end)] : fixedOccs(db, p.start, p.end);
+  const cards = current ? [...cardPayments(db, lateFrom, lateTo), ...cardPayments(db, p.start, p.end)] : cardPayments(db, p.start, p.end);
+  for (const o of occs) {
     if (o.onCard || o.paid) continue;
     if (o.fixed.kind === 'ingreso') {
       entradas += o.amount;
@@ -213,7 +224,7 @@ function flowsOf(db: DB, p: Period, today: string): Flows {
       items.push({ date: o.date, label: o.fixed.name, amount: -o.amount, kind: 'fijo' });
     }
   }
-  for (const c of cardPayments(db, p.start, p.end)) {
+  for (const c of cards) {
     if (c.paid) continue;
     tarjetas += c.amount;
     items.push({ date: c.due, label: `Tarjeta ${c.account.name}`, amount: -c.amount, kind: 'tarjeta' });
@@ -228,7 +239,8 @@ function flowsOf(db: DB, p: Period, today: string): Flows {
   return { items: items.sort((a, b) => a.date.localeCompare(b.date)), entradas, fijos, tarjetas, programados };
 }
 
-export function projection(db: DB, mode: Mode, today: string, count: number): Projection {
+export function projection(db: DB, mode: Mode, today: string, count: number, opts: { overdueDays?: number } = {}): Projection {
+  const overdueDays = opts.overdueDays ?? 0;
   const startBalance = round2(db.accounts.filter((a) => !isCard(a)).reduce((s, a) => s + accountBalance(db, a, today), 0));
   const cycle = cycleOf(db);
   const cur = periodFor(mode, today, cycle);
@@ -261,7 +273,7 @@ export function projection(db: DB, mode: Mode, today: string, count: number): Pr
     let bal = startBalance;
     let first = true;
     while (q.start <= lastEnd) {
-      const f = flowsOf(db, q, today);
+      const f = flowsOf(db, q, today, overdueDays);
       const v = first ? Math.max(0, variableQ - variableSpent(db, q.start, today)) : variableQ;
       const left = round2(bal + f.entradas - f.fijos - f.tarjetas + f.programados - v);
       const kept = carryOver || keep.has(q.start);
@@ -277,7 +289,7 @@ export function projection(db: DB, mode: Mode, today: string, count: number): Pr
   let balance = startBalance;
   displayPeriods.forEach((p, i) => {
     const isCurrent = i === 0;
-    const f = flowsOf(db, p, today);
+    const f = flowsOf(db, p, today, overdueDays);
     const spentSoFar = isCurrent ? variableSpent(db, p.start, today) : 0;
     const v = isCurrent ? Math.max(0, round2(variable - spentSoFar)) : variable;
     const inside = boundaries.filter((b) => b.date >= p.start && b.date <= p.end && b.date >= today);

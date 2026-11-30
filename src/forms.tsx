@@ -8,8 +8,8 @@ import { ACCOUNT_COLORS, CATEGORIAS, C, typeColor, typeLabel } from './theme';
 import type { Account, AccountKind, Fixed, Freq, Plan, Tx, TxType, WeekendRule } from './types';
 import { AccountPicker, Button, Card, Chips, DateField, Field, Label, Row, SectionTitle, Segmented, Sheet } from './ui';
 
-/** Confirmación que funciona en móvil y en web. */
-export function confirm(title: string, message: string, onYes: () => void) {
+/** Confirmación que funciona en móvil y en web. `yesLabel` es el texto del botón que sigue (por defecto "Eliminar", en rojo). */
+export function confirm(title: string, message: string, onYes: () => void, yesLabel = 'Eliminar') {
   if (Platform.OS === 'web') {
     // eslint-disable-next-line no-alert
     if (typeof window !== 'undefined' && window.confirm(`${title}\n${message}`)) onYes();
@@ -17,7 +17,7 @@ export function confirm(title: string, message: string, onYes: () => void) {
   }
   Alert.alert(title, message, [
     { text: 'Cancelar', style: 'cancel' },
-    { text: 'Eliminar', style: 'destructive', onPress: onYes },
+    { text: yesLabel, style: yesLabel === 'Eliminar' ? 'destructive' : 'default', onPress: onYes },
   ]);
 }
 
@@ -114,6 +114,11 @@ export function TxForm({ visible, initial, defaultType = 'gasto', onClose }: { v
           options={(['ingreso', 'gasto', 'imprevisto'] as TxType[]).map((t) => ({ value: t, label: typeLabel[t] }))}
           colors={typeColor}
         />
+        {type === 'imprevisto' ? (
+          <Text style={{ fontSize: 12, color: C.muted, marginTop: 6 }}>
+            Para lo fuera de lo normal (mecánico, regalo, viaje): baja tu saldo, pero no se descuenta de tu gasto del día a día.
+          </Text>
+        ) : null}
       </View>
       <Field label="Monto" value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" autoFocus={!initial} />
       <Field label="Concepto" value={concept} onChangeText={setConcept} placeholder={type === 'ingreso' ? 'Ej. Sueldo quincena' : 'Ej. Despensa'} />

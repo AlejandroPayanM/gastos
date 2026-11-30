@@ -87,6 +87,8 @@ export interface DB {
     carryOver?: boolean;
     /** Quincenas (fecha de inicio) cuyo sobrante sí se guarda aunque `carryOver` sea false */
     keepPeriods?: string[];
+    /** Última vez que cuadraste tu saldo con el banco ("Ajustar saldo"), YYYY-MM-DD */
+    lastReconcile?: string;
   };
 }
 

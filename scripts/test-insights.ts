@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cardPayments, cashNow, fixedOccs, summarize, todayView } from '../src/finance';
+import { cardPayments, cashNow, cycleOf, fixedOccs, summarize, todayView } from '../src/finance';
 import { historyRows, historyTotals, projection, toCsv } from '../src/insights';
 import { periodFor } from '../src/dates';
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -93,6 +93,10 @@ const today = '2026-11-12';
 {
   const db = mk();
   db.settings.variableEstimate = 500;
+  // La llanta de $300 es un imprevisto: baja el saldo pero no cuenta contra el estimado del día a día
+  assert.equal(projection(db, 'quincena', today, 1).rows[0].variable, 500);
+  // Un gasto normal sí se descuenta
+  db.txs.push({ id: 'comida', type: 'gasto', amount: 300, concept: 'Super', category: 'Comida', date: today, accountId: 'deb' });
   const q = projection(db, 'quincena', today, 2);
   assert.equal(q.rows[0].variable, 200); // 500 − 300 ya gastado en la quincena
   assert.equal(q.rows[1].variable, 500);
@@ -106,6 +110,7 @@ const today = '2026-11-12';
   db.txs.push({ id: 'a', type: 'gasto', amount: 600, concept: 'x', category: 'Comida', date: '2026-09-30', accountId: 'deb' }); // quincena 30-sep..12-oct (primer dato: periodo completo)
   db.txs.push({ id: 'b', type: 'gasto', amount: 400, concept: 'y', category: 'Comida', date: '2026-10-20', accountId: 'deb' }); // 2ª quincena oct
   db.txs.push({ id: 'c', type: 'gasto', amount: 5000, concept: 'tarjeta', category: 'Ropa', date: '2026-10-21', accountId: 'nu' }); // no cuenta
+  db.txs.push({ id: 'd', type: 'imprevisto', amount: 2000, concept: 'Mecánico', category: 'Auto', date: '2026-10-21', accountId: 'deb' }); // un imprevisto tampoco infla el promedio
   const p = projection(db, 'quincena', today, 1);
   assert.equal(p.variableSamples, 2);
   assert.equal(p.variableAuto, 500);
@@ -132,6 +137,7 @@ const today = '2026-11-12';
   db.paid['g|2026-11-13'] = 1000;
   db.paid['s|2026-11-13'] = 9000;
   db.paid['card:nu|2026-11-16'] = 4212;
+  db.paid['g|2026-11-27'] = 0; // un pendiente "descartado" no mueve dinero ni aparece en el historial
   const rows = historyRows(db, '2026-11-01', '2026-11-30');
   assert.equal(rows.length, 5); // 2 movimientos + 3 marcados como pagados
   assert.equal(rows[0].concept, 'Pago Nu'); // más reciente primero
@@ -206,4 +212,71 @@ const today = '2026-11-12';
   assert.equal(cashNow(db, today), 2100 - 300 - 100 - 1000 + 9000);
 }
 
-console.log('OK: insights (estimación, ajustes, historial, csv)');
+// --- Atrasados: lo que quedó sin marcar antes de la quincena sigue contando (ingreso tardío, pago vencido) ---
+{
+  const db: DB = {
+    accounts: [
+      { id: 'deb', name: 'Débito', kind: 'debito', color: '#000', initialBalance: 5000 },
+      { id: 'nu', name: 'Nu', kind: 'credito', color: '#800', cutDay: 6, dueDay: 16, creditLimit: 11000, payFromId: 'deb' },
+    ],
+    txs: [],
+    fixed: [
+      { id: 'n', name: 'Nómina', amount: 6300, kind: 'ingreso', freq: 'quincenal', days: [15, 30], weekend: 'igual', cycle: true, accountId: 'deb', startDate: '2026-11-20' },
+      { id: 'c', name: 'Complemento', amount: 2700, kind: 'ingreso', freq: 'quincenal', days: [15, 30], weekend: 'igual', cycle: false, accountId: 'deb', startDate: '2026-11-20' },
+      { id: 't', name: 'Tanda', amount: 1000, kind: 'gasto', freq: 'bisemanal', accountId: 'deb', startDate: '2026-11-13' }, // 13 y 27 nov, 11 y 25 dic
+    ],
+    plans: [{ id: 'p1', accountId: 'nu', name: 'Saldo', monthlyAmount: 500, months: 1, firstDue: '2026-11-16' }],
+    // La nómina del 30 nov ya llegó y la tanda del 27 nov ya se pagó; el complemento del 30 nov nunca se marcó
+    // (llegó tarde), la tanda del 11 dic quedó sin marcar y el pago de Nu del 16 nov tampoco.
+    paid: { 'n|2026-11-30': 6300, 't|2026-11-27': 1000 },
+    overrides: {},
+    settings: { carryOver: true },
+  };
+  const hoy = '2026-12-16';
+  const per = periodFor('quincena', hoy, cycleOf(db));
+  assert.equal(per.start, '2026-12-15');
+  assert.equal(per.end, '2026-12-29');
+  assert.equal(cashNow(db, hoy), 5000 + 6300 - 1000);
+
+  // Sin la opción, la vista es la de siempre: solo lo de esta quincena
+  const base = todayView(db, per, hoy);
+  assert.equal(base.atrasados.length, 0);
+  assert.equal(base.fijosTotal, 1000); // tanda del 25 dic
+  assert.equal(base.porRecibirTotal, 9000); // nómina y complemento del 15 dic
+  assert.equal(base.tarjetasTotal, 0);
+
+  // Con la opción, lo atrasado también cuenta: complemento del 30 nov, tanda del 11 dic y el pago de Nu del 16 nov
+  const v = todayView(db, per, hoy, { overdueDays: 30 });
+  assert.deepEqual(v.atrasados.map((o) => o.key).sort(), ['c|2026-11-30', 't|2026-12-11']);
+  assert.equal(v.fijosTotal, 2000);
+  assert.equal(v.porRecibirTotal, 2700 + 9000);
+  assert.equal(v.tarjetasTotal, 500);
+  assert.equal(v.available, 10300 - 2000 - 500);
+  assert.equal(v.withIncome, 10300 - 2000 - 500 + 11700);
+
+  // "Descartar" (marcar con $0) lo quita sin mover dinero; marcarlo con su monto sí mueve el saldo
+  const d = JSON.parse(JSON.stringify(db)) as DB;
+  d.paid['c|2026-11-30'] = 0;
+  const vd = todayView(d, per, hoy, { overdueDays: 30 });
+  assert.deepEqual(vd.atrasados.map((o) => o.key), ['t|2026-12-11']);
+  assert.equal(vd.porRecibirTotal, 9000);
+  assert.equal(cashNow(d, hoy), 10300);
+  d.paid['t|2026-12-11'] = 1000;
+  assert.equal(cashNow(d, hoy), 9300);
+  assert.equal(todayView(d, per, hoy, { overdueDays: 30 }).atrasados.length, 0);
+
+  // La ventana es de 30 días: lo de antes (la tanda del 13 nov) ya no aparece
+  assert.ok(!v.atrasados.some((o) => o.date < '2026-11-15'));
+
+  // La estimación también lo cuenta, y solo en el periodo de hoy
+  const sin = projection(db, 'quincena', hoy, 2).rows;
+  const con = projection(db, 'quincena', hoy, 2, { overdueDays: 30 }).rows;
+  assert.equal(sin[0].entradas, 9000);
+  assert.equal(con[0].entradas, 2700 + 9000);
+  assert.equal(con[0].fijos, 2000);
+  assert.equal(con[0].tarjetas, 500);
+  assert.equal(con[0].endBalance, 10300 + 11700 - 2000 - 500);
+  assert.equal(con[1].entradas, sin[1].entradas); // la quincena siguiente no cambia
+}
+
+console.log('OK: insights (estimación, ajustes, historial, csv, atrasados)');

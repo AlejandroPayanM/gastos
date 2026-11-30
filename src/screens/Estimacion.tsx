@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { addMonths, daysInMonth, formatDay, parse, periodFor, shiftPeriod, todayStr, ymd } from '../dates';
-import { cycleOf } from '../finance';
+import { cycleOf, OVERDUE_DAYS } from '../finance';
 import { projection, type ProjRow } from '../insights';
 import { money, parseAmount } from '../money';
 import { useStore } from '../store';
@@ -36,7 +36,10 @@ export function Estimacion() {
   const [editing, setEditing] = useState(false);
   const today = todayStr();
 
-  const proj = useMemo(() => projection(db, mode, today, mode === 'mes' ? monthsToNextDecember(today) : mode === 'quincena' ? quincenasAhead(db, today) : COUNT[mode]), [db, mode, today]);
+  const proj = useMemo(
+    () => projection(db, mode, today, mode === 'mes' ? monthsToNextDecember(today) : mode === 'quincena' ? quincenasAhead(db, today) : COUNT[mode], { overdueDays: OVERDUE_DAYS }),
+    [db, mode, today],
+  );
   const hasData = db.fixed.length > 0 || db.txs.length > 0 || db.plans.length > 0;
   const negative = proj.lowest && proj.lowest.endBalance < 0 ? proj.lowest : undefined;
   const cur = proj.rows[0];
