@@ -41,6 +41,12 @@ Si tienes un ingreso fijo quincenal (tu sueldo), la "quincena" de la app va de u
 
 Los datos se guardan primero en el dispositivo (usa también el respaldo en Cuentas). Opcionalmente se pueden sincronizar con una cuenta en la nube (ver abajo).
 
+## Control de quincenas
+
+La pestaña **Control** es una lista por quincena, como las que se llevan en las Notas del celular, que suma y resta sola. Cada quincena empieza el día de pago y trae sus pagos fijos y programados (se definen una vez en "Fijos y programados"); marcas lo que ya pagaste y agregas extras con "+ Extra". El resumen muestra **Resta** (lo que queda después de lo apartado), **Diario** (días × gasto diario) y **Sobra**, que pasa a la siguiente quincena como acumulado. Cada quincena, o todas, se copia como nota en el mismo formato de lista, y desde Ajustes se puede respaldar o restaurar solo el control.
+
+Es independiente de Resumen y Estimación: tiene su propia lista de fijos. Sus datos viajan dentro del mismo respaldo y de la misma cuenta en la nube. La lógica está en `src/control/` y sus pruebas en `scripts/test-control.ts`.
+
 ## Cuenta en la nube (Supabase)
 
 Con una cuenta, tus datos se guardan en una base de datos (Postgres en Supabase) y se ven iguales en cualquier dispositivo. La app sigue funcionando sin internet: guarda en el dispositivo y sube los cambios en cuanto puede. Si no se configura, la app funciona solo en local como antes.

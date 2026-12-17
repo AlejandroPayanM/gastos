@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { tryNormalize } from './control/engine';
+import type { ControlData } from './control/types';
 import type { Account, DB, Fixed, Plan, Tx } from './types';
 
 const KEY = 'gastos.db.v1';
@@ -39,6 +41,8 @@ interface Store {
   updateSettings: (patch: Partial<DB['settings']>) => void;
   /** Reemplaza todos los datos locales (lo usa la sincronización con la nube). */
   replaceDb: (db: DB) => void;
+  /** Guarda el control de quincenas completo (pestaña "Control"). */
+  saveControl: (c: ControlData) => void;
 }
 
 const Ctx = createContext<Store | null>(null);
@@ -55,7 +59,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(KEY);
-        if (raw) setDb({ ...DEFAULT_DB, ...JSON.parse(raw) });
+        if (raw) {
+          const saved = JSON.parse(raw);
+          const next: DB = { ...DEFAULT_DB, ...saved };
+          const control = tryNormalize(saved.control);
+          if (control) next.control = control;
+          else delete next.control;
+          setDb(next);
+        }
       } catch {
         // si falla la lectura arrancamos con datos vacíos
       }
@@ -118,6 +129,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const replaceDb = useCallback((next: DB) => setDb(next), []);
 
+  const saveControl = useCallback((c: ControlData) => setDb((d) => ({ ...d, control: c })), []);
+
   const restore = useCallback((json: string) => {
     let data: any;
     try {
@@ -128,13 +141,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (data?.app === 'mis-gastos' && data.db) data = data.db;
     const ok = data && ['accounts', 'txs', 'fixed', 'plans'].every((k) => Array.isArray(data[k])) && data.paid && typeof data.paid === 'object';
     if (!ok || data.accounts.length === 0) return 'El respaldo está incompleto o no es de esta app.';
-    setDb({ accounts: data.accounts, txs: data.txs, fixed: data.fixed, plans: data.plans, paid: data.paid, overrides: data.overrides ?? {}, settings: data.settings ?? {} });
+    const control = tryNormalize(data.control);
+    setDb((d) => {
+      // un respaldo de antes del control no trae `control`: se conserva el que ya tienes
+      const keep = control ?? d.control;
+      return {
+        accounts: data.accounts,
+        txs: data.txs,
+        fixed: data.fixed,
+        plans: data.plans,
+        paid: data.paid,
+        overrides: data.overrides ?? {},
+        settings: data.settings ?? {},
+        ...(keep ? { control: keep } : {}),
+      };
+    });
     return null;
   }, []);
 
   const value = useMemo(
-    () => ({ db, ready, saveTx, deleteTx, saveFixed, deleteFixed, saveAccount, deleteAccount, savePlan, deletePlan, togglePaid, restore, setOverride, setVariableEstimate, updateSettings, replaceDb }),
-    [db, ready, saveTx, deleteTx, saveFixed, deleteFixed, saveAccount, deleteAccount, savePlan, deletePlan, togglePaid, restore, setOverride, setVariableEstimate, updateSettings, replaceDb],
+    () => ({ db, ready, saveTx, deleteTx, saveFixed, deleteFixed, saveAccount, deleteAccount, savePlan, deletePlan, togglePaid, restore, setOverride, setVariableEstimate, updateSettings, replaceDb, saveControl }),
+    [db, ready, saveTx, deleteTx, saveFixed, deleteFixed, saveAccount, deleteAccount, savePlan, deletePlan, togglePaid, restore, setOverride, setVariableEstimate, updateSettings, replaceDb, saveControl],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

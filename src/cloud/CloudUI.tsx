@@ -186,7 +186,8 @@ export function CloudGate() {
   const [err, setErr] = useState('');
   const conflict = cloud.state.conflict;
 
-  const line = (label: string, s: ReturnType<typeof summaryOf>) => `${label}: ${s.txs} movimientos, ${s.fixed} pagos fijos, ${s.accounts} cuentas, ${s.plans} planes`;
+  const line = (label: string, s: ReturnType<typeof summaryOf>) =>
+    `${label}: ${s.txs} movimientos, ${s.fixed} pagos fijos, ${s.accounts} cuentas, ${s.plans} planes${s.control ? `, ${s.control} quincenas del control` : ''}`;
 
   return (
     <>

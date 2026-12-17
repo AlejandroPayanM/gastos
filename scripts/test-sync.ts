@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { SyncEngine, isPristine, mergeDbs, sameDb, type CloudApi, type RemoteRow, type SyncMeta, type SyncState } from '../src/cloud/engine';
+import { SyncEngine, isPristine, mergeDbs, normalizeDb, sameDb, summaryOf, type CloudApi, type RemoteRow, type SyncMeta, type SyncState } from '../src/cloud/engine';
+import { blockFin, cfg } from '../src/control/engine';
+import type { ControlBloque, ControlData, ControlItem } from '../src/control/types';
 import type { DB } from '../src/types';
 
 const empty = (): DB => ({
@@ -241,6 +243,80 @@ function device(cloud: CloudApi, local: DB, meta?: SyncMeta) {
     };
     await a.engine.start();
     assert.equal(a.engine.state.status, 'conflict'); // ambos tienen datos distintos → decide el usuario
+  }
+
+  // --- 10) Control de quincenas: viaja con los demás datos ---
+  {
+    const item = (id: string, fecha: string, monto = 10, extra: Partial<ControlItem> = {}): ControlItem => ({ id, fecha, nombre: id, monto, tipo: 'gasto', pagado: false, ...extra });
+    const bloque = (inicio: string, items: ControlItem[] = [], base = 1000): ControlBloque => ({
+      id: `b${inicio}`,
+      inicio,
+      fin: blockFin(cfg(), inicio),
+      tipoBase: 'recibo',
+      base,
+      recibido: false,
+      tasa: null,
+      gastado: null,
+      items,
+    });
+    const withControl = (c: Partial<ControlData>): DB => ({ ...empty(), control: { settings: cfg(), fijos: [], bloques: [], ...c } });
+
+    // "vacío" sigue siendo vacío si solo hay ajustes; con una quincena o un fijo ya no
+    assert.equal(isPristine(withControl({})), true);
+    assert.equal(isPristine(withControl({ bloques: [bloque('2026-12-30')] })), false);
+    assert.equal(isPristine(withControl({ fijos: [{ id: 'f', nombre: 'Renta', monto: 5, tipo: 'gasto', activo: true, frec: 'dias', dias: [1] }] })), false);
+
+    // lo que llega de la nube: se conserva, y lo ilegible se descarta sin romper nada
+    assert.equal('control' in normalizeDb(empty()), false);
+    assert.equal('control' in normalizeDb({ ...empty(), control: 'basura' as never }), false);
+    const raw = withControl({ bloques: [bloque('2026-12-30', [item('x', '2026-12-31')])] });
+    assert.deepEqual(normalizeDb(JSON.parse(JSON.stringify(raw))).control, raw.control);
+
+    // resumen para la pantalla de conflicto
+    assert.equal(summaryOf(empty()).control, 0);
+    assert.equal(summaryOf(withControl({ bloques: [bloque('2026-12-30'), bloque('2027-01-15')] })).control, 2);
+
+    // combinar: quincenas por id y, dentro de cada una, movimientos por id; lo local gana
+    const local = withControl({ settings: { ...cfg(), diario: 150 }, bloques: [bloque('2026-12-30', [item('a', '2027-01-02', 1), item('b', '2027-01-05')])] });
+    const remote = withControl({ bloques: [bloque('2026-12-30', [item('a', '2027-01-02', 99), item('c', '2027-01-03')]), bloque('2027-01-15')] });
+    const merged = mergeDbs(local, remote).control as ControlData;
+    assert.deepEqual(merged.bloques.map((b) => b.id), ['b2026-12-30', 'b2027-01-15']);
+    assert.deepEqual(merged.bloques[0].items.map((i) => [i.id, i.monto]), [['a', 1], ['c', 10], ['b', 10]]);
+    assert.equal(merged.settings.diario, 150);
+    assert.deepEqual(mergeDbs(local, empty()).control, local.control);
+    assert.deepEqual(mergeDbs(empty(), remote).control, remote.control);
+    assert.equal('control' in mergeDbs(empty(), empty()), false);
+
+    // un dispositivo lo sube, otro nuevo lo baja
+    const cloud = new FakeCloud();
+    const a = device(cloud, withControl({ bloques: [bloque('2026-12-30', [item('a', '2027-01-02')])] }));
+    await a.engine.start();
+    assert.equal(cloud.row?.data.control?.bloques.length, 1);
+    const b = device(cloud, empty());
+    await b.engine.start();
+    assert.deepEqual(b.db.control, a.db.control);
+
+    // un cambio en el control se sube y llega al otro
+    a.edit((db) => {
+      (db.control as ControlData).bloques[0].items[0].pagado = true;
+    });
+    await a.engine.sync();
+    await b.engine.sync();
+    assert.equal(b.db.control?.bloques[0].items[0].pagado, true);
+
+    // los dos editan el control a la vez: se unen
+    a.edit((db) => {
+      (db.control as ControlData).bloques[0].items.push(item('desde-a', '2027-01-04'));
+    });
+    b.edit((db) => {
+      (db.control as ControlData).bloques[0].items.push(item('desde-b', '2027-01-05'));
+    });
+    await a.engine.sync();
+    await b.engine.sync();
+    await a.engine.sync();
+    for (const d of [a, b]) assert.deepEqual(d.db.control?.bloques[0].items.map((i) => i.id).sort(), ['a', 'desde-a', 'desde-b']);
+    assert.equal(sameDb(a.db, b.db), true);
+    assert.equal(sameDb(a.db, normalizeDb(cloud.row?.data as DB)), true); // lo guardado en la nube es lo mismo que lo local
   }
 
   console.log('OK: sincronización (nube simulada)');

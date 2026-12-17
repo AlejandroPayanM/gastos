@@ -1,3 +1,5 @@
+import type { ControlData } from './control/types';
+
 export type TxType = 'ingreso' | 'gasto' | 'imprevisto';
 export type AccountKind = 'debito' | 'efectivo' | 'credito';
 /** bisemanal = cada 14 días contando desde `startDate` (que es la primera fecha). */
@@ -92,6 +94,8 @@ export interface DB {
     /** Lo que apartas con tiempo para un pago de tarjeta futuro: clave del pago (`card:<id>|<fecha límite>`) → monto */
     cardReserve?: Record<string, number>;
   };
+  /** Pestaña "Control": plan hecho a mano, quincena por quincena. Opcional: no existe hasta que se usa. */
+  control?: ControlData;
 }
 
 export type Mode = 'quincena' | 'semana' | 'mes';

@@ -4,9 +4,11 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { CloudGate } from './src/cloud/CloudUI';
 import { CloudProvider } from './src/cloud/CloudProvider';
+import { ListIcon } from './src/control/ui';
 import { periodFor, shiftPeriod, todayStr } from './src/dates';
 import { cycleOf } from './src/finance';
 import { TxForm } from './src/forms';
+import { Control } from './src/screens/Control';
 import { Cuentas } from './src/screens/Cuentas';
 import { Estimacion } from './src/screens/Estimacion';
 import { Fijos } from './src/screens/Fijos';
@@ -21,13 +23,15 @@ import { Segmented } from './src/ui';
 // En la versión web gratuita de Netlify aparece una insignia flotante abajo; se sube el menú para que no lo tape.
 const WEB_LIFT = Platform.OS === 'web' ? 56 : 0;
 
-type Tab ='resumen' | 'movimientos' | 'historial' | 'estimacion' | 'fijos' | 'cuentas';
+type Tab = 'resumen' | 'movimientos' | 'historial' | 'estimacion' | 'control' | 'fijos' | 'cuentas';
 
+// `icon` vacío = la pestaña dibuja su propio icono (Control), sin emoji.
 const TABS: { key: Tab; icon: string; label: string; title: string }[] = [
   { key: 'resumen', icon: '📊', label: 'Resumen', title: 'Resumen' },
   { key: 'movimientos', icon: '🧾', label: 'Movs.', title: 'Movimientos' },
   { key: 'historial', icon: '🗂️', label: 'Historial', title: 'Historial' },
-  { key: 'estimacion', icon: '🔮', label: 'Estimación', title: 'Estimación' },
+  { key: 'estimacion', icon: '🔮', label: 'Estim.', title: 'Estimación' },
+  { key: 'control', icon: '', label: 'Control', title: 'Control de quincenas' },
   { key: 'fijos', icon: '🔁', label: 'Fijos', title: 'Pagos fijos' },
   { key: 'cuentas', icon: '💳', label: 'Cuentas', title: 'Cuentas' },
 ];
@@ -99,18 +103,28 @@ function Shell() {
           {tab === 'movimientos' && <Movimientos period={period} />}
           {tab === 'historial' && <Historial />}
           {tab === 'estimacion' && <Estimacion />}
+          {tab === 'control' && <Control />}
           {tab === 'fijos' && <Fijos />}
           {tab === 'cuentas' && <Cuentas />}
         </View>
 
-        <Pressable style={[st.fab, { bottom: 80 + WEB_LIFT }]} onPress={() => setAdding(true)}>
-          <Text style={st.fabText}>＋</Text>
-        </Pressable>
+        {/* Control tiene su propio botón de agregar (un extra de la quincena) */}
+        {tab !== 'control' ? (
+          <Pressable style={[st.fab, { bottom: 80 + WEB_LIFT }]} onPress={() => setAdding(true)}>
+            <Text style={st.fabText}>＋</Text>
+          </Pressable>
+        ) : null}
 
         <View style={[st.tabbar, { marginBottom: WEB_LIFT }]}>
           {TABS.map((t) => (
             <Pressable key={t.key} style={st.tab} onPress={() => setTab(t.key)}>
-              <Text style={{ fontSize: 18, opacity: tab === t.key ? 1 : 0.45 }}>{t.icon}</Text>
+              {t.icon ? (
+                <Text style={{ fontSize: 18, opacity: tab === t.key ? 1 : 0.45 }}>{t.icon}</Text>
+              ) : (
+                <View style={{ height: 22, justifyContent: 'center' }}>
+                  <ListIcon color={tab === t.key ? C.primary : C.muted} />
+                </View>
+              )}
               <Text style={[st.tabLabel, tab === t.key && { color: C.primary }]}>{t.label}</Text>
             </Pressable>
           ))}

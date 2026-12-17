@@ -1,3 +1,5 @@
+import { hasControlData, sortItems, tryNormalize } from '../control/engine';
+import type { ControlData } from '../control/types';
 import type { DB } from '../types';
 
 /**
@@ -80,6 +82,7 @@ export function isPristine(db: DB) {
     Object.keys(db.paid ?? {}).length === 0 &&
     Object.keys(db.overrides ?? {}).length === 0 &&
     Object.keys(db.settings ?? {}).length === 0 &&
+    !hasControlData(db.control) &&
     a.length <= 1 &&
     (a.length === 0 || (a[0].kind === 'debito' && !a[0].initialBalance))
   );
@@ -91,8 +94,28 @@ function byId<T extends { id: string }>(local: T[], remote: T[]) {
   return [...m.values()];
 }
 
+/**
+ * Une dos copias del control: ajustes, fijos y quincenas por id; y dentro de cada quincena, los movimientos por id.
+ * Si algo está en los dos lados gana lo de este dispositivo.
+ */
+export function mergeControl(local?: ControlData, remote?: ControlData): ControlData | undefined {
+  if (!local) return remote;
+  if (!remote) return local;
+  const bloques = new Map(remote.bloques.map((b) => [b.id, b]));
+  for (const b of local.bloques) {
+    const r = bloques.get(b.id);
+    bloques.set(b.id, r ? { ...r, ...b, items: sortItems(byId(b.items, r.items)) } : b);
+  }
+  return {
+    settings: { ...remote.settings, ...local.settings },
+    fijos: byId(local.fijos, remote.fijos),
+    bloques: [...bloques.values()].sort((x, y) => (x.inicio < y.inicio ? -1 : x.inicio > y.inicio ? 1 : 0)),
+  };
+}
+
 /** Une dos copias por id. Lo borrado en un lado puede reaparecer si el otro todavía lo tenía. */
 export function mergeDbs(local: DB, remote: DB): DB {
+  const control = mergeControl(local.control, remote.control);
   return {
     accounts: byId(local.accounts, remote.accounts ?? []),
     txs: byId(local.txs, remote.txs ?? []),
@@ -101,13 +124,21 @@ export function mergeDbs(local: DB, remote: DB): DB {
     paid: { ...(remote.paid ?? {}), ...local.paid },
     overrides: { ...(remote.overrides ?? {}), ...local.overrides },
     settings: { ...(remote.settings ?? {}), ...local.settings },
+    ...(control ? { control } : {}),
   };
 }
 
-export const summaryOf = (db: DB) => ({ accounts: db.accounts.length, txs: db.txs.length, fixed: db.fixed.length, plans: db.plans.length });
+export const summaryOf = (db: DB) => ({
+  accounts: db.accounts.length,
+  txs: db.txs.length,
+  fixed: db.fixed.length,
+  plans: db.plans.length,
+  control: db.control?.bloques.length ?? 0,
+});
 
 /** Acepta lo que venga de la nube y lo completa por si faltan campos de versiones anteriores. */
 export function normalizeDb(raw: Partial<DB>): DB {
+  const control = tryNormalize(raw.control);
   return {
     accounts: raw.accounts ?? [],
     txs: raw.txs ?? [],
@@ -116,6 +147,7 @@ export function normalizeDb(raw: Partial<DB>): DB {
     paid: raw.paid ?? {},
     overrides: raw.overrides ?? {},
     settings: raw.settings ?? {},
+    ...(control ? { control } : {}),
   };
 }
 
