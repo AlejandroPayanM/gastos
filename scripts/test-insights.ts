@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cardPayments, cashNow, cycleOf, fixedOccs, summarize, todayView } from '../src/finance';
+import { cardPayments, cashNow, cycleOf, fixedOccs, quincenasAntesDe, summarize, todayView } from '../src/finance';
 import { historyRows, historyTotals, projection, toCsv } from '../src/insights';
 import { periodFor } from '../src/dates';
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -279,4 +279,64 @@ const today = '2026-11-12';
   assert.equal(con[1].entradas, sin[1].entradas); // la quincena siguiente no cambia
 }
 
-console.log('OK: insights (estimación, ajustes, historial, csv, atrasados)');
+// --- Apartar con tiempo para un pago de tarjeta que vence en la quincena siguiente ---
+{
+  const db: DB = {
+    accounts: [
+      { id: 'deb', name: 'Débito', kind: 'debito', color: '#000', initialBalance: 10000 },
+      { id: 'nu', name: 'Nu', kind: 'credito', color: '#800', cutDay: 6, dueDay: 16, creditLimit: 11000, payFromId: 'deb' },
+      { id: 'mp', name: 'MP', kind: 'credito', color: '#444', cutDay: 6, dueDay: 17, creditLimit: 8000, payFromId: 'deb' },
+    ],
+    txs: [],
+    fixed: [{ id: 'n', name: 'Nómina', amount: 9000, kind: 'ingreso', freq: 'quincenal', days: [15, 30], weekend: 'igual', cycle: true, accountId: 'deb', startDate: '2026-11-30' }],
+    plans: [
+      { id: 'p1', accountId: 'nu', name: 'Saldo', monthlyAmount: 7244, months: 1, firstDue: '2026-12-16' },
+      { id: 'p2', accountId: 'nu', name: 'Enero', monthlyAmount: 1000, months: 1, firstDue: '2027-01-16' },
+      { id: 'p3', accountId: 'mp', name: 'Válvula', monthlyAmount: 262.5, months: 3, firstDue: '2026-12-17' },
+    ],
+    paid: {},
+    overrides: {},
+    settings: {},
+  };
+  const hoy = '2026-11-30';
+  const per = periodFor('quincena', hoy, cycleOf(db)); // 30 nov – 14 dic
+  assert.equal(per.end, '2026-12-14');
+
+  // Sin apartar: el pago del 16 dic cae en la quincena que sigue, así que hoy no resta nada
+  const v0 = todayView(db, per, hoy);
+  assert.equal(v0.tarjetasTotal, 0);
+  assert.equal(v0.apartado, 0);
+  assert.equal(v0.available, 10000);
+  // Solo el siguiente pago de cada tarjeta (el de enero de Nu todavía no)
+  assert.deepEqual(v0.proximas.map((c) => [c.account.id, c.due, c.amount]), [['nu', '2026-12-16', 7244], ['mp', '2026-12-17', 262.5]]);
+
+  // Apartar $3,000 para Nu: se resta de lo disponible (sin mover dinero) y se ve en `apartado`
+  db.settings.cardReserve = { 'card:nu|2026-12-16': 3000 };
+  const v1 = todayView(db, per, hoy);
+  assert.equal(v1.apartado, 3000);
+  assert.equal(v1.available, 7000);
+  assert.equal(cashNow(db, hoy), 10000); // el dinero sigue en la cuenta
+  assert.equal(v1.withIncome, 7000 + 9000);
+
+  // Lo apartado nunca pasa del monto del pago; varias tarjetas suman
+  db.settings.cardReserve = { 'card:nu|2026-12-16': 99999, 'card:mp|2026-12-17': 100 };
+  assert.equal(todayView(db, per, hoy).apartado, 7244 + 100);
+
+  // Al pagar la tarjeta el apartado deja de contar y el siguiente pago pasa a ser el de enero
+  db.paid['card:nu|2026-12-16'] = 7244;
+  const v2 = todayView(db, per, hoy);
+  assert.equal(v2.apartado, 100);
+  assert.deepEqual(v2.proximas.map((c) => c.due), ['2026-12-17', '2027-01-16']); // por fecha: MP del 17 dic y Nu de enero
+
+  // Cuando ya vence dentro del periodo cuenta completo como pago normal y deja de ser "próximo"
+  const dic = periodFor('quincena', '2026-12-16', cycleOf(db)); // 15 – 29 dic
+  const vd = todayView(db, dic, '2026-12-16');
+  assert.equal(vd.tarjetas.map((c) => c.account.id).join(','), 'mp'); // Nu ya está pagada
+  assert.equal(vd.apartado, 0);
+
+  // Cuántas quincenas hay para repartir el apartado
+  assert.equal(quincenasAntesDe(db, hoy, '2026-12-16'), 1); // solo esta quincena
+  assert.equal(quincenasAntesDe(db, hoy, '2027-01-16'), 3); // 30 nov, 15 dic y 30 dic
+}
+
+console.log('OK: insights (estimación, ajustes, historial, csv, atrasados, apartado de tarjeta)');

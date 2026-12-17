@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { AdjustSheet, type AdjustTarget } from '../adjust';
+import { CardReserveSheet } from '../cardReserve';
 import { addDays, daysBetween, formatDay, todayStr } from '../dates';
 import { confirm } from '../forms';
-import { OVERDUE_DAYS, summarize, todayView, type CardPayment, type FixedOcc } from '../finance';
+import { OVERDUE_DAYS, quincenasAntesDe, summarize, todayView, type CardPayment, type FixedOcc } from '../finance';
 import { money } from '../money';
 import { ReconcileSheet } from '../reconcile';
 import { useStore } from '../store';
@@ -38,6 +39,7 @@ export function Resumen({ period }: { period: Period }) {
   const { db, togglePaid, setOverride } = useStore();
   const [adjust, setAdjust] = useState<AdjustTarget | undefined>();
   const [reconcile, setReconcile] = useState(false);
+  const [reserveFor, setReserveFor] = useState<CardPayment | undefined>();
   const s = summarize(db, period);
   const today = todayStr();
   const neg = s.disponible < 0;
@@ -105,7 +107,8 @@ export function Resumen({ period }: { period: Period }) {
             <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 13, fontWeight: '600' }}>Disponible hoy</Text>
             <Text style={{ color: '#fff', fontSize: 36, fontWeight: '800', marginVertical: 2 }}>{money(tv.available)}</Text>
             <Text style={{ color: 'rgba(255,255,255,0.9)', fontSize: 13 }}>
-              En cuentas {money(tv.cash)} − por pagar {money(tv.fijosTotal + tv.tarjetasTotal)}
+              En cuentas {money(tv.cash)} − por pagar {money(tv.fijosTotal + tv.tarjetasTotal + tv.apartado)}
+              {tv.apartado > 0 ? ` (incluye ${money(tv.apartado)} apartados)` : ''}
             </Text>
             {tv.available > 0 ? (
               <Text style={{ color: '#fff', fontSize: 14, fontWeight: '800', marginTop: 6 }}>
@@ -214,6 +217,9 @@ export function Resumen({ period }: { period: Period }) {
             color={C.tarjeta}
             note={tv.tarjetas.length ? 'lo que hay que apartar para sus fechas límite' : tv.throughMonth ? 'ninguna pendiente este mes' : 'ninguna vence en este periodo'}
           />
+          {tv.apartado > 0 ? (
+            <Line label="Apartado para próximas tarjetas" value={money(-tv.apartado)} color={C.tarjeta} note="no mueve dinero: solo lo quita de lo que puedes gastar" />
+          ) : null}
           <View style={{ height: 1, backgroundColor: C.line, marginVertical: 6 }} />
           <Line label="Disponible hoy" value={money(tv.available)} bold color={tv.available < 0 ? C.danger : C.text} />
           <View style={{ height: 1, backgroundColor: C.line, marginVertical: 6 }} />
@@ -299,6 +305,48 @@ export function Resumen({ period }: { period: Period }) {
         )}
       </Card>
 
+      {showToday && tv.proximas.length > 0 ? (
+        <>
+          <SectionTitle>Próximos pagos de tarjeta</SectionTitle>
+          <Card>
+            <Text style={{ color: C.muted, fontSize: 12, marginBottom: 4 }}>
+              Aparta con tiempo lo que puedas para que la quincena donde vencen no pegue de golpe.
+            </Text>
+            {tv.proximas.map((p) => {
+              const reserved = Math.min(db.settings?.cardReserve?.[p.key] ?? 0, p.amount);
+              const falta = Math.max(0, p.amount - reserved);
+              const quincenas = Math.max(1, quincenasAntesDe(db, today, p.due));
+              const each = Math.ceil(falta / quincenas / 50) * 50; // redondeado a $50
+              const dias = daysBetween(today, p.due);
+              return (
+                <Row
+                  key={p.key}
+                  onPress={() => setReserveFor(p)}
+                  left={
+                    <>
+                      <Text style={{ fontWeight: '700', color: C.text }}>
+                        <Text style={{ color: p.account.color }}>● </Text>
+                        {p.account.name} · vence {formatDay(p.due)}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: C.muted }}>
+                        {dias === 1 ? 'mañana' : `en ${dias} días`} · {money(p.amount)}
+                        {reserved > 0 ? ` · apartado ${money(reserved)}` : ''}
+                      </Text>
+                      {falta > 0 && quincenas >= 2 ? (
+                        <Text style={{ fontSize: 12, color: C.muted }}>
+                          Para llegar parejo: ≈ {money(each)} por quincena ({quincenas} quincenas)
+                        </Text>
+                      ) : null}
+                    </>
+                  }
+                  right={<PayButton paid={reserved >= p.amount} onPress={() => setReserveFor(p)} label={reserved > 0 ? 'Editar' : 'Apartar'} doneLabel="Apartado" />}
+                />
+              );
+            })}
+          </Card>
+        </>
+      ) : null}
+
       <SectionTitle>Pagos e ingresos fijos</SectionTitle>
       <Card>
         {fixedList.length === 0 ? (
@@ -363,6 +411,18 @@ export function Resumen({ period }: { period: Period }) {
       <Text style={{ color: C.muted, fontSize: 12 }}>Toca un pago para ajustar su monto solo en ese periodo.</Text>
       <AdjustSheet target={adjust} onClose={() => setAdjust(undefined)} onSave={setOverride} />
       <ReconcileSheet visible={reconcile} onClose={() => setReconcile(false)} />
+      <CardReserveSheet
+        payment={reserveFor}
+        perQuincena={
+          reserveFor
+            ? (() => {
+                const quincenas = Math.max(1, quincenasAntesDe(db, today, reserveFor.due));
+                return { quincenas, amount: Math.ceil(reserveFor.amount / quincenas / 50) * 50 };
+              })()
+            : undefined
+        }
+        onClose={() => setReserveFor(undefined)}
+      />
     </ScrollView>
   );
 }

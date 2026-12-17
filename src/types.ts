@@ -89,6 +89,8 @@ export interface DB {
     keepPeriods?: string[];
     /** Última vez que cuadraste tu saldo con el banco ("Ajustar saldo"), YYYY-MM-DD */
     lastReconcile?: string;
+    /** Lo que apartas con tiempo para un pago de tarjeta futuro: clave del pago (`card:<id>|<fecha límite>`) → monto */
+    cardReserve?: Record<string, number>;
   };
 }
 

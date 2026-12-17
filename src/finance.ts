@@ -1,4 +1,4 @@
-import { addDays, addMonths, clampDay, daysBetween, inRange, monthIndex, parse, periodFor, shiftWeekend, weekdayMon, ymd, type Cycle } from './dates';
+import { addDays, addMonths, clampDay, daysBetween, inRange, monthIndex, parse, periodFor, shiftPeriod, shiftWeekend, weekdayMon, ymd, type Cycle } from './dates';
 import type { Account, DB, Fixed, Period, WeekendRule } from './types';
 import { round2 } from './money';
 
@@ -356,6 +356,10 @@ export interface TodayView {
   throughMonth: boolean;
   /** Pagos e ingresos fijos de antes del periodo que siguen sin marcar (ya están sumados en `fijos` / `porRecibir`) */
   atrasados: FixedOcc[];
+  /** El siguiente pago de cada tarjeta que vence después de lo que ya cuenta en este periodo (se puede ir apartando) */
+  proximas: CardPayment[];
+  /** Lo que apartaste para esos pagos de tarjeta futuros; ya está restado de `available` */
+  apartado: number;
 }
 
 /**
@@ -378,13 +382,37 @@ export function todayView(db: DB, p: Period, today: string, opts: TodayOptions =
   const fijos = occs.filter((o) => o.fixed.kind === 'gasto' && !o.onCard);
   const porRecibir = occs.filter((o) => o.fixed.kind === 'ingreso');
   const lateCards = back ? cardPayments(db, lateFrom, lateTo).filter((c) => !c.paid) : [];
-  const tarjetas = [...lateCards, ...cardPayments(db, p.start, throughMonth ? monthEnd : p.end).filter((c) => !c.paid)];
+  const coveredEnd = throughMonth ? monthEnd : p.end;
+  const tarjetas = [...lateCards, ...cardPayments(db, p.start, coveredEnd).filter((c) => !c.paid)];
+  // Pagos de tarjeta que vencen después de lo que ya cuenta aquí: se pueden ir apartando con tiempo para que
+  // la quincena donde vencen no pegue de golpe. Apartar no mueve dinero: solo se resta de lo que puedes gastar.
+  const upcoming = cardPayments(db, addDays(coveredEnd, 1), addDays(coveredEnd, 75)).filter((c) => !c.paid);
+  const reserve = db.settings?.cardReserve ?? {};
+  const apartado = round2(upcoming.reduce((s, c) => s + Math.min(Math.max(reserve[c.key] ?? 0, 0), c.amount), 0));
+  const seen = new Set<string>();
+  const proximas = upcoming.filter((c) => {
+    if (seen.has(c.account.id)) return false;
+    seen.add(c.account.id);
+    return true;
+  });
   const fijosTotal = round2(fijos.reduce((s, o) => s + o.amount, 0));
   const tarjetasTotal = round2(tarjetas.reduce((s, c) => s + c.amount, 0));
   const porRecibirTotal = round2(porRecibir.reduce((s, o) => s + o.amount, 0));
-  const available = round2(cash - fijosTotal - tarjetasTotal);
+  const available = round2(cash - fijosTotal - tarjetasTotal - apartado);
   const atrasados = late.filter((o) => o.fixed.kind === 'ingreso' || !o.onCard);
-  return { cash, fijos, fijosTotal, tarjetas, tarjetasTotal, available, porRecibir, porRecibirTotal, withIncome: round2(available + porRecibirTotal), throughMonth, atrasados };
+  return { cash, fijos, fijosTotal, tarjetas, tarjetasTotal, available, porRecibir, porRecibirTotal, withIncome: round2(available + porRecibirTotal), throughMonth, atrasados, proximas, apartado };
+}
+
+/** Cuántas quincenas (la de hoy incluida) terminan antes de `due`: sirve para repartir un apartado entre ellas. */
+export function quincenasAntesDe(db: DB, today: string, due: string): number {
+  const cycle = cycleOf(db);
+  let q = periodFor('quincena', today, cycle);
+  let n = 0;
+  while (q.end < due && n < 24) {
+    n++;
+    q = shiftPeriod(q, 1, cycle);
+  }
+  return n;
 }
 
 /** Dinero que realmente hay hoy en cuentas de débito y efectivo. */
